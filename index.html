@@ -684,149 +684,134 @@ function _callClaude() {
   }));
   return _callClaude.apply(this, arguments);
 }
-function verifyAnswerKeys(_x2, _x3) {
-  return _verifyAnswerKeys.apply(this, arguments);
-} // ─── Local persistence for percentile cohort ────────────────────────
-function _verifyAnswerKeys() {
-  _verifyAnswerKeys = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee3(questions, log) {
-    var BATCH, verified, needsRegen, _loop, start;
-    return _regenerator().w(function (_context4) {
-      while (1) switch (_context4.n) {
-        case 0:
-          BATCH = 8;
-          verified = [];
-          needsRegen = []; // questions whose answer key doesn't match any option
-          _loop = /*#__PURE__*/_regenerator().m(function _loop() {
-            var batch, stripped, sys, parsed, resp, txt, answers, _t6;
-            return _regenerator().w(function (_context3) {
-              while (1) switch (_context3.p = _context3.n) {
-                case 0:
-                  batch = questions.slice(start, start + BATCH);
-                  log("Verifying questions ".concat(start + 1, "-").concat(Math.min(start + BATCH, questions.length), "\u2026"));
+// ─── Answer-key verification (v2) ───────────────────────────────────
+// Independent solve + per-option check. A question is kept ONLY when the
+// verifier finds exactly one correct option AND it matches the generator's
+// key. Anything else (no match, several matches, disagreement, low
+// confidence, no result) is sent back for regeneration instead of being
+// silently "patched" to the verifier's opinion.
+var normOpt = function normOpt(s) {
+  return String(s).toLowerCase().replace(/\s+/g, " ").trim();
+};
+var hasDuplicateOptions = function hasDuplicateOptions(q) {
+  if (!q || !Array.isArray(q.options)) return false;
+  var seen = {};
+  for (var i = 0; i < q.options.length; i++) {
+    var k = normOpt(q.options[i]);
+    if (seen[k]) return true;
+    seen[k] = 1;
+    if (/^(all|none) of the (above|these)|^both [a-e] and [a-e]/.test(k)) return true;
+  }
+  return false;
+};
+var VERIFY_SYSTEM = "You are a meticulous answer-key checker. You are NOT told the intended answer. For each question, solve it independently and rigorously, then test EVERY option on its own merits.\n\nFor MCQ:\n1. Solve the question step by step and record your result in \"solved_answer\".\n2. Check each option separately. Do NOT assume exactly one option is correct, and do not stop at the first match. Options that are equivalent forms of the same value (0.5 and 1/2, 1 m and 100 cm) are BOTH correct.\n3. Return \"correct_indices\": the 0-based indices of ALL options that are correct. This may be empty (no option is correct) or contain several indices (ambiguous question).\n4. Return \"option_checks\": one short entry per option, each with a reason of at most 12 words.\n\nFor numeric: report \"correct_value\" as the exact numeric result (string).\n\nSet \"confidence\" to \"low\" if the question is ambiguous, underspecified, depends on a diagram you cannot see, or you cannot solve it confidently; \"medium\" if some uncertainty remains; otherwise \"high\".\n\nReturn EXACTLY this JSON (no commentary, no markdown):\n{\n  \"answers\": [\n    { \"id\": 0, \"type\": \"mcq\", \"solved_answer\": \"42\", \"option_checks\": [ { \"index\": 0, \"correct\": false, \"why\": \"gives 24\" } ], \"correct_indices\": [2], \"explanation\": \"1-3 sentence solution.\", \"confidence\": \"high\" },\n    { \"id\": 1, \"type\": \"numeric\", \"correct_value\": \"42.5\", \"explanation\": \"...\", \"confidence\": \"high\" }\n  ]\n}";
 
-                  // Strip answer keys before sending so the model solves freshly.
-                  stripped = batch.map(function (q, i) {
-                    return {
-                      id: i,
-                      type: q.type,
-                      text: q.text,
-                      options: q.type === "mcq" ? q.options : undefined
-                    };
-                  });
-                  sys = "You are a meticulous answer key checker. For each question below, solve it carefully step by step and report the correct answer.\n\nFor MCQ: First solve the question independently. Then look at the options and find which one matches your solved answer.\n- Report \"solved_answer\" as your independently-solved result (a short string, e.g. \"42\" or \"x = 3\").\n- Report \"correct_index\" as the 0-based index of the option that matches your solved answer (0=A, 1=B, etc.). The valid range depends on how many options the question has \u2014 do NOT make up an index outside that range.\n- If NO option matches your solved answer, set \"correct_index\" to -1 and explain why in \"explanation\". Do NOT pick the closest wrong option.\n\nFor numeric: report the exact numeric value as a string.\n\nReturn EXACTLY this JSON (no commentary, no markdown):\n{\n  \"answers\": [\n    { \"id\": 0, \"type\": \"mcq\", \"solved_answer\": \"42\", \"correct_index\": 2, \"explanation\": \"1-3 sentence rigorous solution.\", \"confidence\": \"high\" | \"medium\" | \"low\" },\n    { \"id\": 1, \"type\": \"numeric\", \"correct_value\": \"42.5\", \"explanation\": \"...\", \"confidence\": \"high\" }\n  ]\n}\n\nSet confidence to \"low\" if the question is ambiguous, has multiple valid answers, or you cannot solve it confidently. Set \"medium\" if there is some uncertainty. Otherwise \"high\".";
-                  _context3.p = 1;
-                  _context3.n = 2;
-                  return callClaude({
-                    system: sys,
-                    messages: [{
-                      role: "user",
-                      content: [{
-                        type: "text",
-                        text: JSON.stringify(stripped, null, 2)
-                      }]
-                    }],
-                    max_tokens: 4000
-                  });
-                case 2:
-                  resp = _context3.v;
-                  txt = collectText(resp);
-                  parsed = extractJSON(txt);
-                  _context3.n = 4;
-                  break;
-                case 3:
-                  _context3.p = 3;
-                  _t6 = _context3.v;
-                  console.warn("Verification batch failed, keeping originals:", _t6);
-                  verified.push.apply(verified, _toConsumableArray(batch));
-                  return _context3.a(2, 1);
-                case 4:
-                  answers = parsed && parsed.answers || [];
-                  batch.forEach(function (orig, i) {
-                    var v = answers.find(function (a) {
-                      return a && a.id === i;
-                    });
-                    if (!v) {
-                      // No verification result — keep original but flag uncertainty
-                      verified.push(orig);
-                      return;
-                    }
-                    if (v.confidence === "low") {
-                      // Drop ambiguous questions entirely
-                      console.warn("Dropping low-confidence question: ".concat(orig.text.slice(0, 80)));
-                      return;
-                    }
-                    if (orig.type === "mcq") {
-                      var numOpts = orig.options.length;
-                      // Mismatch detection: verifier says no option matches its solved answer
-                      if (typeof v.correct_index === "number" && (v.correct_index < 0 || v.correct_index >= numOpts)) {
-                        console.warn("Question has no matching option \u2014 marking for regeneration: ".concat(orig.text.slice(0, 80)));
-                        needsRegen.push({
-                          originalText: orig.text,
-                          subject: orig.subject,
-                          type: orig.type,
-                          verifierSolvedAnswer: v.solved_answer
-                        });
-                        return;
-                      }
-                      // Patch with the verified index (bounded by actual option count)
-                      var patched = _objectSpread({}, orig);
-                      if (typeof v.correct_index === "number" && v.correct_index >= 0 && v.correct_index < numOpts) {
-                        patched.correct_index = v.correct_index;
-                      }
-                      if (v.explanation) patched.explanation = v.explanation;
-                      verified.push(patched);
-                    } else if (orig.type === "numeric") {
-                      var _patched = _objectSpread({}, orig);
-                      if (v.correct_value != null) {
-                        _patched.correct_value = String(v.correct_value);
-                      }
-                      if (v.explanation) _patched.explanation = v.explanation;
-                      verified.push(_patched);
-                    } else {
-                      verified.push(orig);
-                    }
-                  });
-                case 5:
-                  return _context3.a(2);
-              }
-            }, _loop, null, [[1, 3]]);
-          });
-          start = 0;
-        case 1:
-          if (!(start < questions.length)) {
-            _context4.n = 4;
-            break;
-          }
-          return _context4.d(_regeneratorValues(_loop()), 2);
-        case 2:
-          if (!_context4.v) {
-            _context4.n = 3;
-            break;
-          }
-          return _context4.a(3, 3);
-        case 3:
-          start += BATCH;
-          _context4.n = 1;
-          break;
-        case 4:
-          if (!(verified.length === 0 && needsRegen.length === 0)) {
-            _context4.n = 5;
-            break;
-          }
-          return _context4.a(2, {
-            verified: questions,
-            needsRegen: []
-          });
-        case 5:
-          return _context4.a(2, {
-            verified: verified,
-            needsRegen: needsRegen
-          });
+function verifyAnswerKeys(questions, log) {
+  var BATCH = 4;
+  var verified = [];
+  var needsRegen = [];
+  var batches = [];
+  for (var s = 0; s < questions.length; s += BATCH) batches.push(questions.slice(s, s + BATCH));
+
+  function reject(orig, reason, solved) {
+    console.warn("Rejecting question (" + reason + "): " + String(orig.text).slice(0, 80));
+    needsRegen.push({
+      originalText: orig.text,
+      subject: orig.subject,
+      type: orig.type,
+      rank: orig.rank,
+      reason: reason,
+      verifierSolvedAnswer: solved
+    });
+  }
+
+  function judge(orig, v) {
+    if (!v) return reject(orig, "the verifier returned no result for it");
+    if (v.confidence === "low") return reject(orig, "the question was ambiguous or could not be solved confidently", v.solved_answer);
+    if (orig.type === "mcq") {
+      var n = orig.options.length;
+      var idxs = [];
+      if (Array.isArray(v.correct_indices)) {
+        idxs = v.correct_indices.filter(function (x) {
+          return typeof x === "number" && x >= 0 && x < n;
+        });
+      } else if (typeof v.correct_index === "number" && v.correct_index >= 0 && v.correct_index < n) {
+        idxs = [v.correct_index];
       }
-    }, _callee3);
-  }));
-  return _verifyAnswerKeys.apply(this, arguments);
+      idxs = idxs.filter(function (x, i) {
+        return idxs.indexOf(x) === i;
+      });
+      if (idxs.length === 0) return reject(orig, "the independently solved answer (" + v.solved_answer + ") matched no option", v.solved_answer);
+      if (idxs.length > 1) return reject(orig, "more than one option is correct (" + idxs.join(",") + ") - it must have exactly one", v.solved_answer);
+      if (idxs[0] !== Number(orig.correct_index)) return reject(orig, "the answer key disagreed with an independent solution (" + v.solved_answer + ")", v.solved_answer);
+      verified.push(_objectSpread(_objectSpread({}, orig), {}, {
+        explanation: v.explanation || orig.explanation
+      }));
+    } else if (orig.type === "numeric") {
+      var a = parseFloat(String(v.correct_value).trim());
+      var b = parseFloat(String(orig.correct_value).trim());
+      var tol = Math.max(orig.tolerance || 0.01, 1e-9);
+      if (isNaN(a) || isNaN(b) || Math.abs(a - b) > tol) return reject(orig, "the numeric answer key disagreed with an independent solution (" + v.correct_value + ")", String(v.correct_value));
+      verified.push(_objectSpread(_objectSpread({}, orig), {}, {
+        explanation: v.explanation || orig.explanation
+      }));
+    } else {
+      verified.push(orig);
+    }
+  }
+
+  function runBatch(batch, bi) {
+    var from = bi * BATCH + 1;
+    log("Verifying questions " + from + "-" + (from + batch.length - 1) + "\u2026");
+    var stripped = batch.map(function (q, i) {
+      return {
+        id: i,
+        type: q.type,
+        text: q.text,
+        options: q.type === "mcq" ? q.options : undefined
+      };
+    });
+    return callClaude({
+      system: VERIFY_SYSTEM,
+      messages: [{
+        role: "user",
+        content: [{
+          type: "text",
+          text: JSON.stringify(stripped, null, 2)
+        }]
+      }],
+      max_tokens: 8000
+    }).then(function (resp) {
+      var parsed = extractJSON(collectText(resp));
+      var answers = parsed && parsed.answers || [];
+      batch.forEach(function (orig, i) {
+        judge(orig, answers.find(function (a) {
+          return a && a.id === i;
+        }));
+      });
+    }).catch(function (err) {
+      if (err && err.message === "NO_API_KEY") throw err;
+      console.warn("Verification batch failed, keeping originals unverified:", err);
+      log("Verification batch " + (bi + 1) + " failed; keeping those questions unverified.");
+      batch.forEach(function (q) {
+        verified.push(q);
+      });
+    });
+  }
+
+  return batches.reduce(function (p, b, bi) {
+    return p.then(function () {
+      return runBatch(b, bi);
+    });
+  }, Promise.resolve()).then(function () {
+    return {
+      verified: verified,
+      needsRegen: needsRegen
+    };
+  });
 }
+
+// ─── Local persistence for percentile cohort ────────────────────────
 var scoresKey = function scoresKey(examType) {
   return "atrium:scores:".concat((examType || "generic").toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 80));
 };
@@ -874,6 +859,22 @@ var PaperGrain = function PaperGrain() {
     height: "100%",
     filter: "url(#grain)"
   }));
+};
+
+
+// ─── Difficulty levels ──────────────────────────────────────────────
+var LEVEL_NOTES = {
+  1: "Level 1 of 5 \u2014 matches the difficulty of the sample paper.",
+  2: "Level 2 of 5 \u2014 clearly harder than the sample: more steps, a less obvious method, more tempting distractors.",
+  3: "Level 3 of 5 \u2014 hard: multi-concept problems and non-obvious decomposition; well above the sample.",
+  4: "Level 4 of 5 \u2014 very hard: contest-final style problems needing real insight; far above the sample.",
+  5: "Level 5 of 5 \u2014 hardest: elite olympiad-style problems requiring creative multi-concept synthesis."
+};
+var MAX_LEVEL = 5;
+var buildRampText = function buildRampText(level, done, n, total) {
+  var from = Math.round(done / total * 100),
+    to = Math.round((done + n) / total * 100);
+  return "PAPER LEVEL: " + LEVEL_NOTES[level] + " DIFFICULTY RAMP: every paper runs from easier to harder. This batch covers positions " + (done + 1) + "-" + (done + n) + " of " + total + " (about " + from + "%-" + to + "% of the way through), so calibrate each question to its position and order this batch from easier to harder. Early questions should be accessible; the last questions of the paper should be the hardest.";
 };
 
 // ─── App ────────────────────────────────────────────────────────────
@@ -939,6 +940,8 @@ function App() {
     showKeyModal = _useState30[0],
     setShowKeyModal = _useState30[1];
   var timerRef = useRef(null);
+  var levelRef = useRef(1);
+  var levelInfoRef = useRef(null);
   var dragRef = useRef(null);
   var handleSubmitRef = useRef(null);
   useEffect(function () {
@@ -1079,6 +1082,12 @@ function App() {
             _iterator2.f();
             return _context.f(12);
           case 13:
+            if (levelInfoRef.current) {
+              info = JSON.parse(JSON.stringify(levelInfoRef.current));
+              log("Reusing exam profile — preparing Level ".concat(levelRef.current, "\u2026"));
+              _context.n = 17;
+              break;
+            }
             log("Identifying the exam and looking up its standards on the web…");
             analysisSystem = "You are an expert academic exam analyst. You will receive sample exam papers and a user-provided test name.\n\nYour job:\n1. Identify what exam this is (e.g., SAT, JEE Main, UPSC Prelims, GRE Quant, IGCSE Maths, AMC 10, Thales Contest).\n2. Use web_search to confirm the OFFICIAL standard format: total duration, number of questions, question types, marking scheme, medal/grade thresholds.\n3. Determine subjects and difficulty profile.\n4. Count how many answer options each MCQ has by looking at the sample paper (some exams use 4 options A-D; others like AMC and Thales use 5 options A-E). This is critical.\n\nReturn EXACTLY this JSON (no commentary, no markdown fences):\n{\n  \"exam_name\": \"Full official name\",\n  \"exam_short\": \"short slug\",\n  \"subjects\": [\"...\"],\n  \"duration_minutes\": <int>,\n  \"num_questions\": <int>,\n  \"num_options\": 4 or 5,\n  \"question_format\": \"MCQ\" | \"MCQ+Numeric\" | \"Mixed\",\n  \"marking_scheme\": \"human-readable\",\n  \"negative_marking\": <number>,\n  \"difficulty\": \"easy\" | \"medium\" | \"hard\" | \"very hard\",\n  \"medals\": { \"gold_pct\": <int>, \"silver_pct\": <int>, \"bronze_pct\": <int> },\n  \"rationale\": \"2-3 sentences explaining the identification and noting the option count you observed.\"\n}\n\nIf no medal system, use defaults gold=90, silver=75, bronze=60.\nIf you genuinely cannot tell the option count from the sample, default num_options to 4.";
             userContent = [].concat(fileBlocks, [{
@@ -1110,6 +1119,7 @@ function App() {
             _t2 = _context.v;
             throw new Error("Could not parse exam analysis: " + analysisText.slice(0, 250));
           case 17:
+            levelInfoRef.current = JSON.parse(JSON.stringify(info));
             log("Identified: ".concat(info.exam_name));
             log("Standard: ".concat(info.duration_minutes, " minutes, ").concat(info.num_questions, " questions"));
             cappedNumQ = Math.min(info.num_questions || 20, 60);
@@ -1124,7 +1134,7 @@ function App() {
             optionLetters = numOptions === 5 ? "A-E" : "A-D"; // Use realistic example values so the model doesn't copy "A", "B", "C", "D"
             // into the actual options.
             exampleOptions = numOptions === 5 ? '["14 cm", "21 cm", "28 cm", "49 cm", "35 cm"]' : '["14 cm", "21 cm", "28 cm", "49 cm"]';
-            genSystem = "You are an expert exam question writer. Generate exactly N fresh ORIGINAL practice questions matching the difficulty, subjects, and format of the sample provided. The exact count N will be specified in the user message.\n\nCRITICAL DISCIPLINE FOR CORRECTNESS:\nFor EACH question, follow this process before writing it:\n1. Decide the question and write it.\n2. Solve it yourself, step by step, in the \"explanation\" field. Be rigorous. Do not skip steps.\n3. The final value/result of your worked solution is the correct answer.\n4. For MCQ: write EXACTLY ".concat(numOptions, " options (labelled ").concat(optionLetters, ") where exactly one matches your worked solution. Set correct_index to the 0-based index of THAT option (0 to ").concat(numOptions - 1, "). Double-check by re-reading: \"the worked solution gives X; option [correct_index] is X; other options are not X.\"\n5. For numeric: set correct_value to the exact numeric result of your worked solution.\n\nSCHEMA RULES:\n- For MCQ questions: include \"options\" (array of EXACTLY ").concat(numOptions, " strings) and \"correct_index\" (integer 0 to ").concat(numOptions - 1, "). Do NOT include \"correct_value\" or \"tolerance\" fields.\n- For numeric questions: include \"correct_value\" (string) and \"tolerance\" (number). Do NOT include \"options\" or \"correct_index\" fields.\n- Keep explanations concise: 2-4 sentences maximum. Be rigorous but brief.\n- IMPORTANT: option strings must contain ONLY the answer value, NOT a letter prefix. Write \"14 cm\" \u2014 NOT \"A) 14 cm\", \"(A) 14 cm\", or \"A. 14 cm\". The UI adds the letter badge automatically; including the letter in the string would show it twice.\n\nFORMATTING RULES FOR MATH AND CURRENCY (very important \u2014 read carefully):\n- DO NOT wrap plain arithmetic in $...$ delimiters. For elementary problems like \"What is 34 + 47?\" or \"Find 12 \xD7 8\" or \"The next term: 1, 3, 5, 7, ?\", write the numbers and operators as plain ASCII text \u2014 no $ signs. This is the most common mistake. $...$ is ONLY for typeset mathematics with special notation.\n- DO wrap in $...$ only when you genuinely need LaTeX typesetting: fractions ($\\frac{1}{2}$), exponents that need superscript formatting ($x^2$, $8^{th}$), square roots ($\\sqrt{16}$), summations ($\\sum_{i=1}^n$), integrals, Greek letters, etc.\n- Write ordinals as plain text: \"8th\", \"21st\" \u2014 NOT \"$8^{th}$\".\n- Write simple arithmetic as plain text: \"34 + 47 = ?\", \"12 \xD7 8\", \"x = 5\" \u2014 NOT \"$34 + 47 = ?$\".\n- For exponents in plain prose, prefer \"x squared\" or \"x^2\" (plain text) over \"$x^2$\" unless the question specifically tests typeset notation.\n- For currency: write \"$5.00\" with a regular dollar sign. Never wrap currency in $...$ \u2014 that creates broken math.\n- For simple integers and negatives in plain English (\"the temperature was -3 degrees\"), do NOT wrap in $...$.\n- Default: when in doubt, use plain text. KaTeX is for genuine mathematical typesetting only.\n\nReturn EXACTLY this JSON (no commentary, no markdown fences):\n{\n  \"questions\": [\n    {\n      \"id\": 1,\n      \"subject\": \"string\",\n      \"type\": \"mcq\",\n      \"text\": \"Question text. Use simple LaTeX in $...$ for math.\",\n      \"options\": ").concat(exampleOptions, ",\n      \"correct_index\": 0,\n      \"marks\": 1,\n      \"explanation\": \"Brief rigorous solution.\"\n    }\n  ]\n}\n\nNumeric question example:\n{\n  \"id\": 2,\n  \"subject\": \"string\",\n  \"type\": \"numeric\",\n  \"text\": \"...\",\n  \"correct_value\": \"42.5\",\n  \"tolerance\": 0.01,\n  \"marks\": 1,\n  \"explanation\": \"...\"\n}"); // Generate in batches of 10 to stay well under token limits.
+            genSystem = "You are an expert exam question writer. Generate exactly N fresh ORIGINAL practice questions matching the difficulty, subjects, and format of the sample provided. The exact count N will be specified in the user message.\n\nCRITICAL DISCIPLINE FOR CORRECTNESS:\nFor EACH question, follow this process before writing it:\n1. Decide the question and write it.\n2. Solve it yourself, step by step, in the \"explanation\" field. Be rigorous. Do not skip steps.\n3. The final value/result of your worked solution is the correct answer.\n4. For MCQ: write EXACTLY ".concat(numOptions, " options (labelled ").concat(optionLetters, ") where exactly one matches your worked solution. Set correct_index to the 0-based index of THAT option (0 to ").concat(numOptions - 1, "). Double-check by re-reading: \"the worked solution gives X; option [correct_index] is X; other options are not X.\"\n5. For numeric: set correct_value to the exact numeric result of your worked solution.\n6. EXACTLY ONE option may be correct. Every distractor must be definitively wrong. Check that no distractor equals or is equivalent to the correct answer (0.5 vs 1/2, the same quantity in other units, another valid form) and that the wording cannot support a second defensible answer. Never use 'all of the above', 'none of the above' or 'both A and B'. Never repeat an option.\n\nSCHEMA RULES:\n- For MCQ questions: include \"options\" (array of EXACTLY ").concat(numOptions, " strings) and \"correct_index\" (integer 0 to ").concat(numOptions - 1, "). Do NOT include \"correct_value\" or \"tolerance\" fields.\n- For numeric questions: include \"correct_value\" (string) and \"tolerance\" (number). Do NOT include \"options\" or \"correct_index\" fields.\n- Keep explanations concise: 2-4 sentences maximum. Be rigorous but brief.\n- IMPORTANT: option strings must contain ONLY the answer value, NOT a letter prefix. Write \"14 cm\" \u2014 NOT \"A) 14 cm\", \"(A) 14 cm\", or \"A. 14 cm\". The UI adds the letter badge automatically; including the letter in the string would show it twice.\n\nFORMATTING RULES FOR MATH AND CURRENCY (very important \u2014 read carefully):\n- DO NOT wrap plain arithmetic in $...$ delimiters. For elementary problems like \"What is 34 + 47?\" or \"Find 12 \xD7 8\" or \"The next term: 1, 3, 5, 7, ?\", write the numbers and operators as plain ASCII text \u2014 no $ signs. This is the most common mistake. $...$ is ONLY for typeset mathematics with special notation.\n- DO wrap in $...$ only when you genuinely need LaTeX typesetting: fractions ($\\frac{1}{2}$), exponents that need superscript formatting ($x^2$, $8^{th}$), square roots ($\\sqrt{16}$), summations ($\\sum_{i=1}^n$), integrals, Greek letters, etc.\n- Write ordinals as plain text: \"8th\", \"21st\" \u2014 NOT \"$8^{th}$\".\n- Write simple arithmetic as plain text: \"34 + 47 = ?\", \"12 \xD7 8\", \"x = 5\" \u2014 NOT \"$34 + 47 = ?$\".\n- For exponents in plain prose, prefer \"x squared\" or \"x^2\" (plain text) over \"$x^2$\" unless the question specifically tests typeset notation.\n- For currency: write \"$5.00\" with a regular dollar sign. Never wrap currency in $...$ \u2014 that creates broken math.\n- For simple integers and negatives in plain English (\"the temperature was -3 degrees\"), do NOT wrap in $...$.\n- Default: when in doubt, use plain text. KaTeX is for genuine mathematical typesetting only.\n\nReturn EXACTLY this JSON (no commentary, no markdown fences):\n{\n  \"questions\": [\n    {\n      \"id\": 1,\n      \"subject\": \"string\",\n      \"type\": \"mcq\",\n      \"text\": \"Question text. Use simple LaTeX in $...$ for math.\",\n      \"options\": ").concat(exampleOptions, ",\n      \"correct_index\": 0,\n      \"marks\": 1,\n      \"explanation\": \"Brief rigorous solution.\"\n    }\n  ]\n}\n\nNumeric question example:\n{\n  \"id\": 2,\n  \"subject\": \"string\",\n  \"type\": \"numeric\",\n  \"text\": \"...\",\n  \"correct_value\": \"42.5\",\n  \"tolerance\": 0.01,\n  \"marks\": 1,\n  \"explanation\": \"...\"\n}"); // Generate in batches of 10 to stay well under token limits.
             // Each batch gets its own API call; we accumulate results.
             // Each subsequent batch is told what's already been generated so it
             // can avoid repeating concepts and surface forms.
@@ -1167,7 +1177,7 @@ function App() {
               return "".concat(i + 1, ". [").concat(q.subject || "?", "] ").concat(q.text.slice(0, 200));
             }).join("\n"), "\n\nYour new questions must cover DIFFERENT scenarios, DIFFERENT numbers, and where possible DIFFERENT sub-topics from the list above. Do not produce structural near-duplicates (same problem with different numbers).") : "";
             subjectSeed = subjects.length > 1 ? " Vary subjects across this batch \u2014 use the subjects: ".concat(subjects.join(", "), ".") : "";
-            rotation = rotationHints[b % rotationHints.length];
+            rotation = rotationHints[b % rotationHints.length] + " " + buildRampText(levelRef.current, allQuestions.length, thisBatch, cappedNumQ);
             batchUserContent = [].concat(fileBlocks, [{
               type: "text",
               text: "Exam spec:\n".concat(JSON.stringify(info, null, 2), "\n\nGenerate exactly ").concat(thisBatch, " questions now.").concat(subjectSeed, "\n\nBatch focus: ").concat(rotation).concat(priorSummary, "\n\nUse IDs starting at ").concat(startId, ". Return ONLY the JSON object \u2014 no preamble, no markdown fences, nothing else. Begin your response with { and end with }.")
@@ -1205,7 +1215,7 @@ function App() {
               }
               return q;
             }).filter(function (q) {
-              return q && q.text && (q.type === "mcq" && Array.isArray(q.options) && q.options.length === numOptions && typeof q.correct_index === "number" && q.correct_index >= 0 && q.correct_index < numOptions || q.type === "numeric" && q.correct_value != null);
+              return q && q.text && (q.type === "mcq" && Array.isArray(q.options) && q.options.length === numOptions && typeof q.correct_index === "number" && q.correct_index >= 0 && q.correct_index < numOptions && !hasDuplicateOptions(q) || q.type === "numeric" && q.correct_value != null);
             }); // Client-side dedup safety net — drop any near-duplicate of an
             // already-accepted question even if the model ignored the instruction.
             accepted = [];
@@ -1214,6 +1224,7 @@ function App() {
               for (_iterator3.s(); !(_step3 = _iterator3.n()).done;) {
                 q = _step3.value;
                 if (!isDuplicateQuestion(q, allQuestions)) {
+                  q.rank = allQuestions.length;
                   accepted.push(q);
                   allQuestions.push(q);
                 } else {
@@ -1255,11 +1266,11 @@ function App() {
             }
             log("Regenerating ".concat(needsRegen.length, " question(s) with mismatched answer keys\u2026"));
             regenContext = needsRegen.map(function (q, i) {
-              return "Topic: ".concat(q.subject || "general", ". Issue with prior attempt: solved answer was \"").concat(q.verifierSolvedAnswer, "\" but no option matched. Write a fresh question on a similar topic, ensuring one option exactly matches the solved answer.");
+              return "Topic: ".concat(q.subject || "general", ". This replaces question slot ").concat((q.rank || 0) + 1, " of the paper, so keep that slot's difficulty. Problem with the prior attempt: ").concat(q.reason, ". Write a fresh question on a similar topic with exactly ONE defensible correct option.");
             }).join("\n");
             regenUserContent = [].concat(fileBlocks, [{
               type: "text",
-              text: "Exam spec:\n".concat(JSON.stringify(info, null, 2), "\n\nGenerate exactly ").concat(needsRegen.length, " fresh questions to replace flawed ones. ").concat(regenContext, "\n\nReturn ONLY the JSON object \u2014 no preamble. Begin with { and end with }.")
+              text: "Exam spec:\n".concat(JSON.stringify(info, null, 2), "\n\nGenerate exactly ").concat(needsRegen.length, " fresh questions to replace flawed ones. ").concat(regenContext, "\n\nPAPER LEVEL: ").concat(LEVEL_NOTES[levelRef.current], "\n\nReturn ONLY the JSON object \u2014 no preamble. Begin with { and end with }.")
             }]);
             _context.p = 28;
             _context.n = 29;
@@ -1282,7 +1293,10 @@ function App() {
               }
               return q;
             }).filter(function (q) {
-              return q && q.text && (q.type === "mcq" && Array.isArray(q.options) && q.options.length === numOptions && typeof q.correct_index === "number" && q.correct_index >= 0 && q.correct_index < numOptions || q.type === "numeric" && q.correct_value != null);
+              return q && q.text && (q.type === "mcq" && Array.isArray(q.options) && q.options.length === numOptions && typeof q.correct_index === "number" && q.correct_index >= 0 && q.correct_index < numOptions && !hasDuplicateOptions(q) || q.type === "numeric" && q.correct_value != null);
+            });
+            regenQs.forEach(function (q, i) {
+              q.rank = needsRegen[Math.min(i, needsRegen.length - 1)].rank;
             });
             if (!(regenQs.length > 0)) {
               _context.n = 31;
@@ -1310,7 +1324,15 @@ function App() {
             }
             throw new Error("No questions survived verification. Try a different sample or model.");
           case 34:
+            finalQuestions = finalQuestions.slice().sort(function (a, b) {
+              return (a.rank || 0) - (b.rank || 0);
+            }).map(function (q, i) {
+              return _objectSpread(_objectSpread({}, q), {}, {
+                id: i + 1
+              });
+            });
             log("Verification complete (".concat(finalQuestions.length, " questions ready)."));
+            info.level = levelRef.current;
             setExamInfo(info);
             setQuestions(finalQuestions);
             setTimeLeft(info.duration_minutes * 60);
@@ -1381,6 +1403,7 @@ function App() {
     });
     var percentage = max > 0 ? Math.max(0, total / max * 100) : 0;
     var examType = (examInfo === null || examInfo === void 0 ? void 0 : examInfo.exam_short) || (examInfo === null || examInfo === void 0 ? void 0 : examInfo.exam_name) || "generic";
+    if (examInfo && examInfo.level > 1) examType = examType + "-L" + examInfo.level;
     var history = saveScore(examType, percentage);
     var percentile = computePercentile(history.slice(0, -1), percentage);
     var medalThresholds = (examInfo === null || examInfo === void 0 ? void 0 : examInfo.medals) || {
@@ -1408,7 +1431,18 @@ function App() {
   useEffect(function () {
     handleSubmitRef.current = handleSubmit;
   }, [handleSubmit]);
+  var nextLevel = function nextLevel() {
+    levelRef.current = Math.min(MAX_LEVEL, (levelRef.current || 1) + 1);
+    setScoreData(null);
+    analyzeExam();
+  };
+  var retryLevel = function retryLevel() {
+    setScoreData(null);
+    analyzeExam();
+  };
   var reset = function reset() {
+    levelRef.current = 1;
+    levelInfoRef.current = null;
     setScreen("upload");
     setFiles([]);
     setTestName("");
@@ -1506,7 +1540,9 @@ function App() {
   }), screen === "results" && scoreData && /*#__PURE__*/React.createElement(ResultsView, {
     data: scoreData,
     examInfo: examInfo,
-    onRestart: reset
+    onRestart: reset,
+    onNextLevel: nextLevel,
+    onRetryLevel: retryLevel
   })), showFinishConfirm && /*#__PURE__*/React.createElement(ConfirmModal, {
     title: "Submit your exam?",
     body: "You have answered ".concat(Object.keys(answers).length, " of ").concat(questions.length, " questions. Once submitted, you cannot return to the paper."),
@@ -1777,7 +1813,7 @@ function ReadyView(_ref7) {
     value: "".concat(examInfo.question_format).concat(examInfo.num_options ? " (".concat(examInfo.num_options, " opts)") : "")
   }), /*#__PURE__*/React.createElement(Stat, {
     label: "Difficulty",
-    value: examInfo.difficulty
+    value: "".concat(examInfo.difficulty, " \u00B7 Level ").concat(examInfo.level || 1)
   })), /*#__PURE__*/React.createElement("div", {
     className: "hairline mt-10"
   }), /*#__PURE__*/React.createElement("div", {
@@ -2084,7 +2120,9 @@ function ExamView(_ref0) {
 function ResultsView(_ref1) {
   var data = _ref1.data,
     examInfo = _ref1.examInfo,
-    onRestart = _ref1.onRestart;
+    onRestart = _ref1.onRestart,
+    onNextLevel = _ref1.onNextLevel,
+    onRetryLevel = _ref1.onRetryLevel;
   var total = data.total,
     max = data.max,
     percentage = data.percentage,
@@ -2177,10 +2215,18 @@ function ResultsView(_ref1) {
       return window.print();
     },
     className: "font-body btn-ghost inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-sm uppercase tracking-[0.18em]"
-  }, "Print report"), /*#__PURE__*/React.createElement("button", {
-    onClick: onRestart,
+  }, "Print report"), /*#__PURE__*/React.createElement("div", {
+    className: "flex flex-wrap items-center gap-3"
+  }, onRetryLevel && /*#__PURE__*/React.createElement("button", {
+    onClick: onRetryLevel,
+    className: "font-body btn-ghost inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-sm uppercase tracking-[0.18em]"
+  }, "Retake level ".concat((examInfo === null || examInfo === void 0 ? void 0 : examInfo.level) || 1)), onNextLevel && ((examInfo === null || examInfo === void 0 ? void 0 : examInfo.level) || 1) < MAX_LEVEL && /*#__PURE__*/React.createElement("button", {
+    onClick: onNextLevel,
     className: "font-body btn-primary inline-flex items-center gap-2 rounded-full px-6 py-3 text-sm uppercase tracking-[0.18em]"
-  }, "New examination")));
+  }, "Advance to level ".concat(((examInfo === null || examInfo === void 0 ? void 0 : examInfo.level) || 1) + 1, " \u2192")), /*#__PURE__*/React.createElement("button", {
+    onClick: onRestart,
+    className: "font-body btn-ghost inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-sm uppercase tracking-[0.18em]"
+  }, "New examination"))));
 }
 function ReviewItem(_ref10) {
   var q = _ref10.q,
