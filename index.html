@@ -704,13 +704,68 @@ var hasDuplicateOptions = function hasDuplicateOptions(q) {
   }
   return false;
 };
-var VERIFY_SYSTEM = "You are a meticulous answer-key checker. You are NOT told the intended answer. For each question, solve it independently and rigorously, then test EVERY option on its own merits.\n\nFor MCQ:\n1. Solve the question step by step and record your result in \"solved_answer\".\n2. Check each option separately. Do NOT assume exactly one option is correct, and do not stop at the first match. Options that are equivalent forms of the same value (0.5 and 1/2, 1 m and 100 cm) are BOTH correct.\n3. Return \"correct_indices\": the 0-based indices of ALL options that are correct. This may be empty (no option is correct) or contain several indices (ambiguous question).\n4. Return \"option_checks\": one short entry per option, each with a reason of at most 12 words.\n\nFor numeric: report \"correct_value\" as the exact numeric result (string).\n\nSet \"confidence\" to \"low\" if the question is ambiguous, underspecified, depends on a diagram you cannot see, or you cannot solve it confidently; \"medium\" if some uncertainty remains; otherwise \"high\".\n\nReturn EXACTLY this JSON (no commentary, no markdown):\n{\n  \"answers\": [\n    { \"id\": 0, \"type\": \"mcq\", \"solved_answer\": \"42\", \"option_checks\": [ { \"index\": 0, \"correct\": false, \"why\": \"gives 24\" } ], \"correct_indices\": [2], \"explanation\": \"1-3 sentence solution.\", \"confidence\": \"high\" },\n    { \"id\": 1, \"type\": \"numeric\", \"correct_value\": \"42.5\", \"explanation\": \"...\", \"confidence\": \"high\" }\n  ]\n}";
+// ─── Question figures ───────────────────────────────────────────────
+// A question may carry "figure": SVG markup drawn by the model. It is only
+// ever shown through an <img> data URI, where browsers run no scripts and
+// load no external resources, so model output can't reach the page or the key.
+var figureToDataUri = function figureToDataUri(svg) {
+  if (typeof svg !== "string" || svg.indexOf("<svg") === -1) return null;
+  var src = svg.slice(svg.indexOf("<svg")).trim();
+  if (!/^<svg[^>]*\sxmlns\s*=/.test(src)) src = src.replace("<svg", "<svg xmlns=\"http://www.w3.org/2000/svg\"");
+  var doc = new DOMParser().parseFromString(src, "image/svg+xml");
+  var root = doc.documentElement;
+  if (!root || root.nodeName !== "svg" || doc.getElementsByTagName("parsererror").length) return null;
+  if (!root.querySelector("path,rect,circle,ellipse,line,polyline,polygon,text")) return null;
+  var box = (root.getAttribute("viewBox") || "").trim().split(/[\s,]+/).map(Number);
+  if (box.length !== 4 || !(box[2] > 0) || !(box[3] > 0)) return null;
+  // Explicit size so Safari lays the image out with the right proportions.
+  root.setAttribute("width", box[2]);
+  root.setAttribute("height", box[3]);
+  return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(new XMLSerializer().serializeToString(root));
+};
+var RE_FIGURE_REF = /\b(as|is|are) (shown|pictured|illustrated|drawn)\b(?! (in|by) the (table|list|equation))|\b(shown|pictured|illustrated|drawn) (below|above|here|in the (figure|diagram|picture|image|drawing))\b|\b(figures?|diagrams?|pictures?|images?|drawings?|illustrations?|graph|grid|shapes?|net) (below|above|shown|to the (left|right))\b|\b(in|from|at|to) (the|this) (figure|diagram|picture|image|drawing|illustration)\b|\b(the|this|these) (figures?|diagrams?|pictures?|images?|drawings?|illustrations?) (shows?|represents?|has|have|contains?|is|are)\b/i;
+// Returns the reason a question's figure is unusable, or null if it's fine.
+var figureProblem = function figureProblem(q) {
+  if (q.figure) return figureToDataUri(q.figure) ? null : "its \"figure\" was not valid SVG with a viewBox";
+  return RE_FIGURE_REF.test(String(q.text)) ? "the text refers to a picture but no \"figure\" was supplied - include the figure, or write it so no picture is mentioned" : null;
+};
+var QuestionFigure = function QuestionFigure(_refFig) {
+  var svg = _refFig.svg;
+  var uri = React.useMemo(function () {
+    return svg ? figureToDataUri(svg) : null;
+  }, [svg]);
+  if (!uri) return null;
+  return /*#__PURE__*/React.createElement("img", {
+    src: uri,
+    alt: "Figure for this question",
+    className: "my-5 rounded-xl",
+    style: {
+      display: "block",
+      width: "100%",
+      maxWidth: "420px",
+      height: "auto",
+      maxHeight: "360px",
+      objectFit: "contain",
+      background: "#ffffff",
+      border: "1px solid #1a161220",
+      padding: "12px"
+    }
+  });
+};
+var FIGURE_RULES = "FIGURES:\n- If the sample paper uses pictures, or a question is about something visual (shapes, stacked cubes, grids, nets, graphs, counting objects), include a \"figure\" field containing a complete SVG drawing. The student sees it directly under the question text.\n- NEVER write \"as shown\", \"in the figure\", \"the diagram below\" or similar unless that question has a \"figure\". If no picture is needed, omit \"figure\" and do not mention one.\n- SVG rules: one <svg> element with a viewBox (about 0 0 400 300); use single quotes for all attributes so the JSON stays valid; only basic shapes, paths and <text>; dark strokes on a white background; text at least 14 units high; everything inside the viewBox; no scripts, styles, external images or links. Keep it under about 40 elements.\n- Work out coordinates carefully: counts, labels, lengths and positions in the drawing must match the question exactly. Draw 3-D cubes with visible top and side faces. The figure must not reveal the answer.\n- Options are always plain text. If the choices are pictures, draw them all in the one figure labelled P, Q, R, S, T and use those labels as the options.";
+
+var VERIFY_SYSTEM = "You are a meticulous answer-key checker. You are NOT told the intended answer. For each question, solve it independently and rigorously, then test EVERY option on its own merits.\n\nSome questions include \"figure\": the SVG source of the picture the student sees. Read its coordinates to reconstruct the drawing, and check that its counts, labels and shapes agree with the text.\n\nFor MCQ:\n1. Solve the question step by step and record your result in \"solved_answer\".\n2. Check each option separately. Do NOT assume exactly one option is correct, and do not stop at the first match. Options that are equivalent forms of the same value (0.5 and 1/2, 1 m and 100 cm) are BOTH correct.\n3. Return \"correct_indices\": the 0-based indices of ALL options that are correct. This may be empty (no option is correct) or contain several indices (ambiguous question).\n4. Return \"option_checks\": one short entry per option, each with a reason of at most 12 words.\n\nFor numeric: report \"correct_value\" as the exact numeric result (string).\n\nSet \"confidence\" to \"low\" if the question is ambiguous, underspecified, refers to a picture but has no \"figure\", has a figure that contradicts the text or gives away the answer, or you cannot solve it confidently; \"medium\" if some uncertainty remains; otherwise \"high\".\n\nReturn EXACTLY this JSON (no commentary, no markdown):\n{\n  \"answers\": [\n    { \"id\": 0, \"type\": \"mcq\", \"solved_answer\": \"42\", \"option_checks\": [ { \"index\": 0, \"correct\": false, \"why\": \"gives 24\" } ], \"correct_indices\": [2], \"explanation\": \"1-3 sentence solution.\", \"confidence\": \"high\" },\n    { \"id\": 1, \"type\": \"numeric\", \"correct_value\": \"42.5\", \"explanation\": \"...\", \"confidence\": \"high\" }\n  ]\n}";
 
 function verifyAnswerKeys(questions, log) {
   var BATCH = 4;
   var verified = [];
   var needsRegen = [];
   var batches = [];
+  questions = questions.filter(function (q) {
+    var problem = figureProblem(q);
+    if (problem) reject(q, problem);
+    return !problem;
+  });
   for (var s = 0; s < questions.length; s += BATCH) batches.push(questions.slice(s, s + BATCH));
 
   function reject(orig, reason, solved) {
@@ -768,6 +823,7 @@ function verifyAnswerKeys(questions, log) {
         id: i,
         type: q.type,
         text: q.text,
+        figure: q.figure || undefined,
         options: q.type === "mcq" ? q.options : undefined
       };
     });
@@ -1134,7 +1190,7 @@ function App() {
             optionLetters = numOptions === 5 ? "A-E" : "A-D"; // Use realistic example values so the model doesn't copy "A", "B", "C", "D"
             // into the actual options.
             exampleOptions = numOptions === 5 ? '["14 cm", "21 cm", "28 cm", "49 cm", "35 cm"]' : '["14 cm", "21 cm", "28 cm", "49 cm"]';
-            genSystem = "You are an expert exam question writer. Generate exactly N fresh ORIGINAL practice questions matching the difficulty, subjects, and format of the sample provided. The exact count N will be specified in the user message.\n\nCRITICAL DISCIPLINE FOR CORRECTNESS:\nFor EACH question, follow this process before writing it:\n1. Decide the question and write it.\n2. Solve it yourself, step by step, in the \"explanation\" field. Be rigorous. Do not skip steps.\n3. The final value/result of your worked solution is the correct answer.\n4. For MCQ: write EXACTLY ".concat(numOptions, " options (labelled ").concat(optionLetters, ") where exactly one matches your worked solution. Set correct_index to the 0-based index of THAT option (0 to ").concat(numOptions - 1, "). Double-check by re-reading: \"the worked solution gives X; option [correct_index] is X; other options are not X.\"\n5. For numeric: set correct_value to the exact numeric result of your worked solution.\n6. EXACTLY ONE option may be correct. Every distractor must be definitively wrong. Check that no distractor equals or is equivalent to the correct answer (0.5 vs 1/2, the same quantity in other units, another valid form) and that the wording cannot support a second defensible answer. Never use 'all of the above', 'none of the above' or 'both A and B'. Never repeat an option.\n\nSCHEMA RULES:\n- For MCQ questions: include \"options\" (array of EXACTLY ").concat(numOptions, " strings) and \"correct_index\" (integer 0 to ").concat(numOptions - 1, "). Do NOT include \"correct_value\" or \"tolerance\" fields.\n- For numeric questions: include \"correct_value\" (string) and \"tolerance\" (number). Do NOT include \"options\" or \"correct_index\" fields.\n- Keep explanations concise: 2-4 sentences maximum. Be rigorous but brief.\n- IMPORTANT: option strings must contain ONLY the answer value, NOT a letter prefix. Write \"14 cm\" \u2014 NOT \"A) 14 cm\", \"(A) 14 cm\", or \"A. 14 cm\". The UI adds the letter badge automatically; including the letter in the string would show it twice.\n\nFORMATTING RULES FOR MATH AND CURRENCY (very important \u2014 read carefully):\n- DO NOT wrap plain arithmetic in $...$ delimiters. For elementary problems like \"What is 34 + 47?\" or \"Find 12 \xD7 8\" or \"The next term: 1, 3, 5, 7, ?\", write the numbers and operators as plain ASCII text \u2014 no $ signs. This is the most common mistake. $...$ is ONLY for typeset mathematics with special notation.\n- DO wrap in $...$ only when you genuinely need LaTeX typesetting: fractions ($\\frac{1}{2}$), exponents that need superscript formatting ($x^2$, $8^{th}$), square roots ($\\sqrt{16}$), summations ($\\sum_{i=1}^n$), integrals, Greek letters, etc.\n- Write ordinals as plain text: \"8th\", \"21st\" \u2014 NOT \"$8^{th}$\".\n- Write simple arithmetic as plain text: \"34 + 47 = ?\", \"12 \xD7 8\", \"x = 5\" \u2014 NOT \"$34 + 47 = ?$\".\n- For exponents in plain prose, prefer \"x squared\" or \"x^2\" (plain text) over \"$x^2$\" unless the question specifically tests typeset notation.\n- For currency: write \"$5.00\" with a regular dollar sign. Never wrap currency in $...$ \u2014 that creates broken math.\n- For simple integers and negatives in plain English (\"the temperature was -3 degrees\"), do NOT wrap in $...$.\n- Default: when in doubt, use plain text. KaTeX is for genuine mathematical typesetting only.\n\nReturn EXACTLY this JSON (no commentary, no markdown fences):\n{\n  \"questions\": [\n    {\n      \"id\": 1,\n      \"subject\": \"string\",\n      \"type\": \"mcq\",\n      \"text\": \"Question text. Use simple LaTeX in $...$ for math.\",\n      \"options\": ").concat(exampleOptions, ",\n      \"correct_index\": 0,\n      \"marks\": 1,\n      \"explanation\": \"Brief rigorous solution.\"\n    }\n  ]\n}\n\nNumeric question example:\n{\n  \"id\": 2,\n  \"subject\": \"string\",\n  \"type\": \"numeric\",\n  \"text\": \"...\",\n  \"correct_value\": \"42.5\",\n  \"tolerance\": 0.01,\n  \"marks\": 1,\n  \"explanation\": \"...\"\n}"); // Generate in batches of 10 to stay well under token limits.
+            genSystem = "You are an expert exam question writer. Generate exactly N fresh ORIGINAL practice questions matching the difficulty, subjects, and format of the sample provided. The exact count N will be specified in the user message.\n\nCRITICAL DISCIPLINE FOR CORRECTNESS:\nFor EACH question, follow this process before writing it:\n1. Decide the question and write it.\n2. Solve it yourself, step by step, in the \"explanation\" field. Be rigorous. Do not skip steps.\n3. The final value/result of your worked solution is the correct answer.\n4. For MCQ: write EXACTLY ".concat(numOptions, " options (labelled ").concat(optionLetters, ") where exactly one matches your worked solution. Set correct_index to the 0-based index of THAT option (0 to ").concat(numOptions - 1, "). Double-check by re-reading: \"the worked solution gives X; option [correct_index] is X; other options are not X.\"\n5. For numeric: set correct_value to the exact numeric result of your worked solution.\n6. EXACTLY ONE option may be correct. Every distractor must be definitively wrong. Check that no distractor equals or is equivalent to the correct answer (0.5 vs 1/2, the same quantity in other units, another valid form) and that the wording cannot support a second defensible answer. Never use 'all of the above', 'none of the above' or 'both A and B'. Never repeat an option.\n\nSCHEMA RULES:\n- For MCQ questions: include \"options\" (array of EXACTLY ").concat(numOptions, " strings) and \"correct_index\" (integer 0 to ").concat(numOptions - 1, "). Do NOT include \"correct_value\" or \"tolerance\" fields.\n- For numeric questions: include \"correct_value\" (string) and \"tolerance\" (number). Do NOT include \"options\" or \"correct_index\" fields.\n- Keep explanations concise: 2-4 sentences maximum. Be rigorous but brief.\n- IMPORTANT: option strings must contain ONLY the answer value, NOT a letter prefix. Write \"14 cm\" \u2014 NOT \"A) 14 cm\", \"(A) 14 cm\", or \"A. 14 cm\". The UI adds the letter badge automatically; including the letter in the string would show it twice.\n\n" + FIGURE_RULES + "\n\nFORMATTING RULES FOR MATH AND CURRENCY (very important \u2014 read carefully):\n- DO NOT wrap plain arithmetic in $...$ delimiters. For elementary problems like \"What is 34 + 47?\" or \"Find 12 \xD7 8\" or \"The next term: 1, 3, 5, 7, ?\", write the numbers and operators as plain ASCII text \u2014 no $ signs. This is the most common mistake. $...$ is ONLY for typeset mathematics with special notation.\n- DO wrap in $...$ only when you genuinely need LaTeX typesetting: fractions ($\\frac{1}{2}$), exponents that need superscript formatting ($x^2$, $8^{th}$), square roots ($\\sqrt{16}$), summations ($\\sum_{i=1}^n$), integrals, Greek letters, etc.\n- Write ordinals as plain text: \"8th\", \"21st\" \u2014 NOT \"$8^{th}$\".\n- Write simple arithmetic as plain text: \"34 + 47 = ?\", \"12 \xD7 8\", \"x = 5\" \u2014 NOT \"$34 + 47 = ?$\".\n- For exponents in plain prose, prefer \"x squared\" or \"x^2\" (plain text) over \"$x^2$\" unless the question specifically tests typeset notation.\n- For currency: write \"$5.00\" with a regular dollar sign. Never wrap currency in $...$ \u2014 that creates broken math.\n- For simple integers and negatives in plain English (\"the temperature was -3 degrees\"), do NOT wrap in $...$.\n- Default: when in doubt, use plain text. KaTeX is for genuine mathematical typesetting only.\n\nReturn EXACTLY this JSON (no commentary, no markdown fences):\n{\n  \"questions\": [\n    {\n      \"id\": 1,\n      \"subject\": \"string\",\n      \"type\": \"mcq\",\n      \"text\": \"Question text. Use simple LaTeX in $...$ for math.\",\n      \"figure\": \"OPTIONAL - <svg viewBox='0 0 400 300'>...</svg>, omit when no picture is needed\",\n      \"options\": ").concat(exampleOptions, ",\n      \"correct_index\": 0,\n      \"marks\": 1,\n      \"explanation\": \"Brief rigorous solution.\"\n    }\n  ]\n}\n\nNumeric question example:\n{\n  \"id\": 2,\n  \"subject\": \"string\",\n  \"type\": \"numeric\",\n  \"text\": \"...\",\n  \"correct_value\": \"42.5\",\n  \"tolerance\": 0.01,\n  \"marks\": 1,\n  \"explanation\": \"...\"\n}"); // Generate in batches of 10 to stay well under token limits.
             // Each batch gets its own API call; we accumulate results.
             // Each subsequent batch is told what's already been generated so it
             // can avoid repeating concepts and surface forms.
@@ -1191,7 +1247,7 @@ function App() {
                 role: "user",
                 content: batchUserContent
               }],
-              max_tokens: 6000
+              max_tokens: 16000
             });
           case 21:
             gen = _context.v;
@@ -1280,7 +1336,7 @@ function App() {
                 role: "user",
                 content: regenUserContent
               }],
-              max_tokens: 6000
+              max_tokens: 16000
             });
           case 29:
             regenResp = _context.v;
@@ -1987,7 +2043,9 @@ function ExamView(_ref0) {
     style: {
       whiteSpace: "pre-wrap"
     }
-  }, q === null || q === void 0 ? void 0 : q.text), (q === null || q === void 0 ? void 0 : q.type) === "mcq" && Array.isArray(q === null || q === void 0 ? void 0 : q.options) && /*#__PURE__*/React.createElement("div", {
+  }, q === null || q === void 0 ? void 0 : q.text), /*#__PURE__*/React.createElement(QuestionFigure, {
+    svg: q === null || q === void 0 ? void 0 : q.figure
+  }), (q === null || q === void 0 ? void 0 : q.type) === "mcq" && Array.isArray(q === null || q === void 0 ? void 0 : q.options) && /*#__PURE__*/React.createElement("div", {
     className: "mt-7 space-y-3"
   }, q.options.map(function (opt, i) {
     var selected = answers[currentQ] === i;
@@ -2281,7 +2339,9 @@ function ReviewItem(_ref10) {
     style: {
       whiteSpace: "pre-wrap"
     }
-  }, q.text), q.type === "mcq" && Array.isArray(q.options) && /*#__PURE__*/React.createElement("div", {
+  }, q.text), /*#__PURE__*/React.createElement(QuestionFigure, {
+    svg: q.figure
+  }), q.type === "mcq" && Array.isArray(q.options) && /*#__PURE__*/React.createElement("div", {
     className: "space-y-2"
   }, q.options.map(function (opt, i) {
     var isCorrect = i === q.correct_index;
