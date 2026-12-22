@@ -918,6 +918,69 @@ var PaperGrain = function PaperGrain() {
 };
 
 
+// ─── Top-up ─────────────────────────────────────────────────────────
+// Duplicates and failed answer checks leave the paper short. Ask for
+// replacements, filter and verify them the same way, and repeat until the
+// paper is full or the round limit is reached (to bound API cost).
+var MAX_EXTRA_BATCHES = 3;
+var MAX_TOPUP_ROUNDS = 3;
+function topUpQuestions(o) {
+  var list = o.verified.slice();
+  var rejected = o.rejected.slice();
+  function round(r) {
+    var missing = o.target - list.length;
+    if (missing <= 0 || r >= MAX_TOPUP_ROUNDS) return Promise.resolve(list);
+    var n = Math.min(missing, 10);
+    var used = {};
+    list.forEach(function (q) {
+      used[q.rank] = 1;
+    });
+    var slots = [];
+    for (var i = 0; slots.length < n; i++) if (!used[i]) slots.push(i);
+    o.log("Writing ".concat(n, " replacement question(s), ").concat(list.length, " of ").concat(o.target, " ready\u2026"));
+    var text = "Exam spec:\n" + JSON.stringify(o.info, null, 2) + "\n\nGenerate exactly " + n + " fresh questions to complete the paper. They fill question slots " + slots.map(function (x) {
+      return x + 1;
+    }).join(", ") + " of " + o.target + ", so match each slot's difficulty." + (rejected.length ? "\n\nEarlier attempts were rejected, avoid these problems:\n" + rejected.slice(-10).map(function (x) {
+      return "- " + (x.subject || "general") + ": " + x.reason;
+    }).join("\n") : "") + "\n\nQUESTIONS ALREADY IN THE PAPER (DO NOT REPEAT OR PARAPHRASE THESE):\n" + list.map(function (q) {
+      return "- " + q.text.slice(0, 200);
+    }).join("\n") + "\n\nPAPER LEVEL: " + o.levelNote + "\n\nReturn ONLY the JSON object. Begin with { and end with }.";
+    return callClaude({
+      system: o.system,
+      messages: [{
+        role: "user",
+        content: o.fileBlocks.concat([{
+          type: "text",
+          text: text
+        }])
+      }],
+      max_tokens: 16000
+    }).then(function (resp) {
+      var fresh = [];
+      (extractJSON(collectText(resp)).questions || []).forEach(function (q) {
+        if (q && q.type === "mcq" && Array.isArray(q.options)) q = _objectSpread(_objectSpread({}, q), {}, {
+          options: q.options.map(stripOptionLabel)
+        });
+        if (fresh.length < n && o.isValid(q) && !isDuplicateQuestion(q, list.concat(fresh))) {
+          q.rank = slots[fresh.length];
+          fresh.push(q);
+        }
+      });
+      return verifyAnswerKeys(fresh, o.log);
+    }).then(function (result) {
+      list = list.concat(result.verified);
+      rejected = rejected.concat(result.needsRegen);
+    }).catch(function (err) {
+      if (err && err.message === "NO_API_KEY") throw err;
+      console.warn("Top-up round failed:", err);
+      o.log("A replacement round failed; trying again if rounds remain.");
+    }).then(function () {
+      return round(r + 1);
+    });
+  }
+  return round(0);
+}
+
 // ─── Difficulty levels ──────────────────────────────────────────────
 var LEVEL_NOTES = {
   1: "Level 1 of 5 \u2014 matches the difficulty of the sample paper.",
@@ -1196,7 +1259,7 @@ function App() {
             // can avoid repeating concepts and surface forms.
             BATCH_SIZE = 10;
             allQuestions = [];
-            numBatches = Math.ceil(cappedNumQ / BATCH_SIZE);
+            numBatches = Math.ceil(cappedNumQ / BATCH_SIZE) + MAX_EXTRA_BATCHES; // extras refill filtered duplicates; the loop stops once full
             subjects = info.subjects || []; // Topic-rotation seeds — different concept buckets for each batch.
             // Scaled to the exam's difficulty so we don't push elementary exams
             // toward adult-level "harder variants".
@@ -1315,65 +1378,23 @@ function App() {
             _yield$verifyAnswerKe = _context.v;
             verified = _yield$verifyAnswerKe.verified;
             needsRegen = _yield$verifyAnswerKe.needsRegen;
-            finalQuestions = verified; // One regeneration round for questions whose answer keys didn't match any option.
-            if (!(needsRegen.length > 0)) {
-              _context.n = 33;
-              break;
-            }
-            log("Regenerating ".concat(needsRegen.length, " question(s) with mismatched answer keys\u2026"));
-            regenContext = needsRegen.map(function (q, i) {
-              return "Topic: ".concat(q.subject || "general", ". This replaces question slot ").concat((q.rank || 0) + 1, " of the paper, so keep that slot's difficulty. Problem with the prior attempt: ").concat(q.reason, ". Write a fresh question on a similar topic with exactly ONE defensible correct option.");
-            }).join("\n");
-            regenUserContent = [].concat(fileBlocks, [{
-              type: "text",
-              text: "Exam spec:\n".concat(JSON.stringify(info, null, 2), "\n\nGenerate exactly ").concat(needsRegen.length, " fresh questions to replace flawed ones. ").concat(regenContext, "\n\nPAPER LEVEL: ").concat(LEVEL_NOTES[levelRef.current], "\n\nReturn ONLY the JSON object \u2014 no preamble. Begin with { and end with }.")
-            }]);
-            _context.p = 28;
-            _context.n = 29;
-            return callClaude({
+            _context.n = 28;
+            return topUpQuestions({
+              verified: verified,
+              rejected: needsRegen,
+              target: cappedNumQ,
+              info: info,
               system: genSystem,
-              messages: [{
-                role: "user",
-                content: regenUserContent
-              }],
-              max_tokens: 16000
-            });
-          case 29:
-            regenResp = _context.v;
-            regenData = extractJSON(collectText(regenResp));
-            regenQs = (regenData.questions || []).map(function (q) {
-              if (q && q.type === "mcq" && Array.isArray(q.options)) {
-                return _objectSpread(_objectSpread({}, q), {}, {
-                  options: q.options.map(stripOptionLabel)
-                });
+              fileBlocks: fileBlocks,
+              levelNote: LEVEL_NOTES[levelRef.current],
+              log: log,
+              isValid: function isValid(q) {
+                return q && q.text && (q.type === "mcq" && Array.isArray(q.options) && q.options.length === numOptions && typeof q.correct_index === "number" && q.correct_index >= 0 && q.correct_index < numOptions && !hasDuplicateOptions(q) || q.type === "numeric" && q.correct_value != null);
               }
-              return q;
-            }).filter(function (q) {
-              return q && q.text && (q.type === "mcq" && Array.isArray(q.options) && q.options.length === numOptions && typeof q.correct_index === "number" && q.correct_index >= 0 && q.correct_index < numOptions && !hasDuplicateOptions(q) || q.type === "numeric" && q.correct_value != null);
             });
-            regenQs.forEach(function (q, i) {
-              q.rank = needsRegen[Math.min(i, needsRegen.length - 1)].rank;
-            });
-            if (!(regenQs.length > 0)) {
-              _context.n = 31;
-              break;
-            }
-            log("Verifying ".concat(regenQs.length, " regenerated question(s)\u2026"));
-            _context.n = 30;
-            return verifyAnswerKeys(regenQs, log);
-          case 30:
-            _yield$verifyAnswerKe2 = _context.v;
-            regenVerified = _yield$verifyAnswerKe2.verified;
-            finalQuestions = finalQuestions.concat(regenVerified);
-          case 31:
-            _context.n = 33;
-            break;
-          case 32:
-            _context.p = 32;
-            _t4 = _context.v;
-            console.warn("Regeneration round failed:", _t4);
-            log("Regeneration round failed; proceeding without those questions.");
-          case 33:
+          case 28:
+            finalQuestions = _context.v;
+            if (finalQuestions.length < cappedNumQ) log("Could only build ".concat(finalQuestions.length, " of ").concat(cappedNumQ, " questions that passed the checks."));
             if (!(finalQuestions.length === 0)) {
               _context.n = 34;
               break;
@@ -1409,7 +1430,7 @@ function App() {
           case 36:
             return _context.a(2);
         }
-      }, _callee, null, [[28, 32], [20, 22], [15, 16], [2, 11, 12, 13], [1, 35]]);
+      }, _callee, null, [[20, 22], [15, 16], [2, 11, 12, 13], [1, 35]]);
     }));
     return function analyzeExam() {
       return _ref4.apply(this, arguments);
