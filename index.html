@@ -990,6 +990,7 @@ var LEVEL_NOTES = {
   5: "Level 5 of 5 \u2014 hardest: elite olympiad-style problems requiring creative multi-concept synthesis."
 };
 var MAX_LEVEL = 5;
+var LEVEL_SHORT = ["Sample", "Harder", "Hard", "Very hard", "Olympiad"];
 var buildRampText = function buildRampText(level, done, n, total) {
   var from = Math.round(done / total * 100),
     to = Math.round((done + n) / total * 100);
@@ -1010,6 +1011,10 @@ function App() {
     _useState8 = _slicedToArray(_useState7, 2),
     testName = _useState8[0],
     setTestName = _useState8[1];
+  var _useStateLvl = useState(1),
+    _useStateLvl2 = _slicedToArray(_useStateLvl, 2),
+    startLevel = _useStateLvl2[0],
+    setStartLevel = _useStateLvl2[1];
   var _useState9 = useState(null),
     _useState0 = _slicedToArray(_useState9, 2),
     examInfo = _useState0[0],
@@ -1589,7 +1594,15 @@ function App() {
     removeFile: removeFile,
     testName: testName,
     setTestName: setTestName,
-    analyze: analyzeExam,
+    startLevel: startLevel,
+    setStartLevel: setStartLevel,
+    analyze: function analyze() {
+      // A paper started from the upload screen is always a fresh analysis
+      // at the chosen level; later levels reuse the profile from here.
+      levelRef.current = startLevel;
+      levelInfoRef.current = null;
+      analyzeExam();
+    },
     error: error,
     dragRef: dragRef,
     onDrop: onDrop,
@@ -1642,6 +1655,8 @@ function UploadView(_ref5) {
     removeFile = _ref5.removeFile,
     testName = _ref5.testName,
     setTestName = _ref5.setTestName,
+    startLevel = _ref5.startLevel,
+    setStartLevel = _ref5.setStartLevel,
     analyze = _ref5.analyze,
     error = _ref5.error,
     dragRef = _ref5.dragRef,
@@ -1707,6 +1722,40 @@ function UploadView(_ref5) {
       borderColor: "#1a161250"
     }
   }), /*#__PURE__*/React.createElement("div", {
+    className: "font-body mt-7 mb-2 block text-xs uppercase tracking-[0.18em] ink-mute"
+  }, "Difficulty level"), /*#__PURE__*/React.createElement("div", {
+    role: "radiogroup",
+    "aria-label": "Difficulty level",
+    className: "grid grid-cols-5 gap-2"
+  }, LEVEL_SHORT.map(function (name, i) {
+    var lvl = i + 1;
+    var on = startLevel === lvl;
+    return /*#__PURE__*/React.createElement("button", {
+      key: lvl,
+      type: "button",
+      role: "radio",
+      "aria-checked": on,
+      onClick: function onClick() {
+        return setStartLevel(lvl);
+      },
+      className: "font-body rounded-xl border px-1 py-2.5 text-center transition-all",
+      style: on ? {
+        background: "#1a1612",
+        color: "#fbf6ec",
+        borderColor: "#1a1612"
+      } : {
+        borderColor: "#1a161240"
+      }
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "font-mono text-base leading-none"
+    }, lvl), /*#__PURE__*/React.createElement("div", {
+      className: "mt-1 text-[11px] leading-tight"
+    }, name));
+  })), /*#__PURE__*/React.createElement("p", {
+    className: "font-body mt-2 text-sm ink-mute leading-snug"
+  }, LEVEL_NOTES[startLevel].replace(/^Level \d of 5 \u2014 (.)/, function (m, c) {
+    return c.toUpperCase();
+  })), /*#__PURE__*/React.createElement("div", {
     className: "font-body mt-7 mb-2 block text-xs uppercase tracking-[0.18em] ink-mute"
   }, "Sample paper(s)"), /*#__PURE__*/React.createElement("div", {
     ref: dragRef,
